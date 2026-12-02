@@ -83,6 +83,23 @@ public class MainActivity extends BridgeActivity {
     }
 
     private class AdhanBridge {
+        /** هل الخدمة الأصلية تؤذّن الآن؟ (تمنع الصفحة من تشغيل أذان ثانٍ) */
+        @JavascriptInterface
+        public boolean nativePlaying() {
+            return AdhanService.sPlaying;
+        }
+
+        /** وقت آخر بدء فعلي لأذان الخدمة الأصلية (مللي) */
+        @JavascriptInterface
+        public double lastStart() {
+            long a = AdhanService.sLastStart, b = 0L;
+            try {
+                b = AdhanScreen.prefs(getApplicationContext()).getLong("lastStart", 0L);
+            } catch (Throwable ignored) {
+            }
+            return (double) Math.max(a, b);
+        }
+
         @JavascriptInterface
         public void setPlaying(boolean on) {
             if (on) adhanGraceUntil = System.currentTimeMillis() + 7000;
@@ -587,6 +604,19 @@ public class MainActivity extends BridgeActivity {
         super.onDestroy();
     }
 
+    /** إيقاف كل صوت أذان فورًا: الخدمة الأصلية + إشعارات القنوات + صوت الصفحة */
+    private void silenceAdhanNow() {
+        sSilencedAt = System.currentTimeMillis();
+        try { AdhanService.stop(getApplicationContext()); } catch (Throwable ignored) { }
+        try { AdhanService.cancelChannelNotifs(getApplicationContext()); } catch (Throwable ignored) { }
+        adhanPlaying = false;
+        runOnUiThread(() -> {
+            try {
+                getBridge().getWebView().evaluateJavascript("window.adStopNative&&window.adStopNative()", null);
+            } catch (Throwable ignored) { }
+        });
+    }
+
     private void stopAdhan() {
         stopAdhan(false);
     }
@@ -613,9 +643,9 @@ public class MainActivity extends BridgeActivity {
     public boolean dispatchKeyEvent(KeyEvent event) {
         int code = event.getKeyCode();
         if (code == KeyEvent.KEYCODE_VOLUME_UP || code == KeyEvent.KEYCODE_VOLUME_DOWN) {
-            if (event.getAction() == KeyEvent.ACTION_DOWN && adhanPlaying) {
+            if (event.getAction() == KeyEvent.ACTION_DOWN && (adhanPlaying || AdhanService.sPlaying)) {
                 swallowVolume = true;
-                stopAdhan(true);
+                silenceAdhanNow();
                 return true;
             }
             if (swallowVolume) {

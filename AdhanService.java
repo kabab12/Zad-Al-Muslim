@@ -37,6 +37,41 @@ public class AdhanService extends Service {
 
     /** هل الأذان يُشغَّل الآن من هذه الخدمة */
     static volatile boolean sPlaying = false;
+    /** وقت آخر بدء فعلي للأذان (يحفظه أيضًا في التفضيلات) لتعرف الصفحة أن الأذان رُفع فلا تعيده */
+    static volatile long sLastStart = 0;
+    /** آخر أذان قُبل (وقته المجدول): أي طلب مكرر لنفس الأذان يُتجاهل فلا يُعاد ولا يتداخل */
+    private static volatile long sAcceptedMs = 0;
+    private static volatile long sAcceptedAt = 0;
+
+    private Runnable volPoll;
+    private int baseAlarm = -1, baseMusic = -1, restoreAlarm = -1;
+    private long volArmedAt = 0;
+
+    /** يلغي إشعارات قنوات الأذان القديمة (صوتها يشغّله النظام ولا يوقفه إيقاف الخدمة) */
+    static void cancelChannelNotifs(Context c) {
+        try {
+            if (Build.VERSION.SDK_INT < 26) return;
+            NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+            for (android.service.notification.StatusBarNotification sbn : nm.getActiveNotifications()) {
+                String ch = sbn.getNotification() == null ? null : sbn.getNotification().getChannelId();
+                if (ch != null && ch.startsWith("zad_adhan_v")) nm.cancel(sbn.getTag(), sbn.getId());
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** الأذان الأصلي هو المصدر الوحيد للصوت: نحذف قنوات إشعارات الأذان بصوت فتسقط أي إشعارات أذان متأخرة أو قديمة */
+    static void deleteAdhanChannels(Context c) {
+        try {
+            if (Build.VERSION.SDK_INT < 26) return;
+            NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+            for (NotificationChannel ch : nm.getNotificationChannels()) {
+                String id = ch.getId();
+                if (id != null && id.startsWith("zad_adhan_v")) nm.deleteNotificationChannel(id);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
 
     private MediaPlayer mp;
     private MediaSession ms;
@@ -93,6 +128,16 @@ public class AdhanService extends Service {
         } catch (Throwable t) {
             stopSelf();
             return START_NOT_STICKY;
+        }
+        long nowT = System.currentTimeMillis();
+        boolean dup = ms0 != 0L && ms0 == sAcceptedMs && nowT - sAcceptedAt < 10 * 60 * 1000L;
+        if (dup) {
+            if (!sPlaying) stopSelf();
+            return START_NOT_STICKY;
+        }
+        if (ms0 != 0L) {
+            sAcceptedMs = ms0;
+            sAcceptedAt = nowT;
         }
         play(m, vol);
         return START_NOT_STICKY;
@@ -176,9 +221,17 @@ public class AdhanService extends Service {
             mp.prepare();
             mp.start();
             sPlaying = true;
+            cancelChannelNotifs(getApplicationContext());
+            deleteAdhanChannels(getApplicationContext());
+            sLastStart = System.currentTimeMillis();
+            try {
+                AdhanScreen.prefs(this).edit().putLong("lastStart", sLastStart).apply();
+            } catch (Throwable ignored) {
+            }
             h.removeCallbacks(failsafe);
             h.postDelayed(failsafe, 8 * 60 * 1000L);
             startVolumeSession();
+            armVolumePoll();
         } catch (Throwable t) {
             stopSelf();
         }
@@ -188,6 +241,10 @@ public class AdhanService extends Service {
     private void startVolumeSession() {
         try {
             ms = new MediaSession(this, "zad_adhan");
+            try {
+                ms.setFlags(MediaSession.FLAG_HANDLES_MEDIA_BUTTONS | MediaSession.FLAG_HANDLES_TRANSPORT_CONTROLS);
+            } catch (Throwable ignored) {
+            }
             ms.setPlaybackState(new PlaybackState.Builder()
                     .setActions(PlaybackState.ACTION_STOP)
                     .setState(PlaybackState.STATE_PLAYING, 0L, 1f)
@@ -207,6 +264,74 @@ public class AdhanService extends Service {
             ms.setActive(true);
         } catch (Throwable ignored) {
         }
+    }
+
+    /** الطبقة الأوثق لإيقاف الأذان بزر الصوت من خارج التطبيق: مراقبة مستوى صوت المنبّه والوسائط كل 100ms */
+    private void armVolumePoll() {
+        disarmVolumePoll();
+        volArmedAt = System.currentTimeMillis();
+        try {
+            final AudioManager vam = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+            baseAlarm = -1;
+            baseMusic = -1;
+            restoreAlarm = -1;
+            int max = vam.getStreamMaxVolume(AudioManager.STREAM_ALARM);
+            int cur = vam.getStreamVolume(AudioManager.STREAM_ALARM);
+            // على الحد الأقصى لا يُلتقط ضغط «رفع الصوت»؛ ننزله درجة مؤقتًا أثناء الأذان ونعيده بعده
+            if (max > 1 && cur >= max) {
+                vam.setStreamVolume(AudioManager.STREAM_ALARM, max - 1, 0);
+                restoreAlarm = max;
+            }
+            volPoll = new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        if (System.currentTimeMillis() - volArmedAt >= 1500) {
+                            int a = vam.getStreamVolume(AudioManager.STREAM_ALARM);
+                            int m2 = vam.getStreamVolume(AudioManager.STREAM_MUSIC);
+                            if (baseAlarm < 0) {
+                                baseAlarm = a;
+                                baseMusic = m2;
+                            } else if (a != baseAlarm || m2 != baseMusic) {
+                                volPressed();
+                                return;
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    if (volPoll != null) h.postDelayed(this, 100);
+                }
+            };
+            h.postDelayed(volPoll, 100);
+        } catch (Throwable ignored) {
+            volPoll = null;
+        }
+    }
+
+    private void disarmVolumePoll() {
+        try {
+            if (volPoll != null) h.removeCallbacks(volPoll);
+            volPoll = null;
+            if (restoreAlarm > 0) {
+                AudioManager vam = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+                // نعيد المستوى الأقصى فقط إن لم يغيّره المستخدم بنفسه
+                if (vam.getStreamVolume(AudioManager.STREAM_ALARM) == restoreAlarm - 1)
+                    vam.setStreamVolume(AudioManager.STREAM_ALARM, restoreAlarm, 0);
+            }
+            restoreAlarm = -1;
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void volPressed() {
+        if (!sPlaying) return;
+        MainActivity.sSilencedAt = System.currentTimeMillis();
+        h.post(new Runnable() {
+            @Override
+            public void run() {
+                stopSelf();
+            }
+        });
     }
 
     private void requestFocus(AudioAttributes attrs) {
@@ -232,6 +357,7 @@ public class AdhanService extends Service {
     }
 
     private void releasePlayer() {
+        disarmVolumePoll();
         try {
             if (mp != null) {
                 try {
@@ -267,6 +393,7 @@ public class AdhanService extends Service {
         sPlaying = false;
         h.removeCallbacks(failsafe);
         releasePlayer();
+        cancelChannelNotifs(getApplicationContext());
         try {
             stopForeground(true);
         } catch (Throwable ignored) {

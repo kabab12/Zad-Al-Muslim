@@ -2454,7 +2454,8 @@ function sl(){
 const ADM=[["mala","علي بن أحمد ملا — الحرم المكي",119],["ramadan","محمد رمضان سعد — الحرم المكي",54],["nayf","نايف فيده — الحرم المكي",127],["bukhari","عصام بخاري — الحرم المدني",129],["aqsa","ناجي قزاز — المسجد الأقصى",151],["afasy","مشاري العفاسي",130],["basit","عبد الباسط عبد الصمد",134],["minshawi","محمد صديق المنشاوي",143],["nuinaa","أحمد نعينع",146],["qazabri","عمر القزابري",103],["dosari","ياسر الدوسري",94],["noreen","نورين محمد صديق — رحمه الله",0]];
 const ADN=[[0,"الفجر"],[2,"الظهر"],[3,"العصر"],[4,"المغرب"],[5,"العشاء"]];
 const adS=()=>{if(!S.ad)S.ad={on:1,m:"noreen",pr:[1,1,1,1,1],vol:1,fn:""};if(!S.ad.m||(S.ad.m=="custom"&&!S.ad.fn))S.ad.m="noreen";return S.ad};
-const adNat=()=>!!window.__adNat&&typeof ADEMB!="undefined"&&!!ADEMB[adS().m];
+window.adNativeOk=function(){try{const c=adS(),B=window.AdhanScreen;return !!(B&&B.hasRaw&&B.cfg&&B.hasRaw(c.m))}catch(e){return false}};
+const adNat=()=>adNativeOk()||(!!window.__adNat&&typeof ADEMB!="undefined"&&!!ADEMB[adS().m]);
 const ADA=new Audio();ADA.preload="none";let adUrl="",adPlaying=0;
 function adBtn(on){let b=$("#adstop");if(!b){b=document.createElement("button");b.id="adstop";b.textContent="⏹ إيقاف الأذان";b.onclick=adStop;document.body.appendChild(b)}b.classList.toggle("on",!!on);try{if(window.AdhanNative)AdhanNative.setPlaying(!!on)}catch(e){}}
 function adStop(){try{ADA.pause();ADA.removeAttribute("src");ADA.load()}catch(e){}adPlaying=0;adBtn(0);if(adUrl){try{URL.revokeObjectURL(adUrl)}catch(e){}adUrl=""}}
@@ -2486,7 +2487,7 @@ async function adDl(id,quiet){
   return b}finally{delete ADINF[id]}})()}
 async function adSrc(){const c=adS();if(c.m=="custom"){try{const b=await idbGet("adhan:custom");if(b){adUrl=URL.createObjectURL(b);return adUrl}}catch(e){}return ""}const m=ADM.find(x=>x[0]==c.m)||ADM.find(x=>x[0]=="noreen")||ADM[0];try{const b=await idbGet("adhan:c:"+m[0]);if(b&&await adOk(b)){adUrl=URL.createObjectURL(b);return adUrl}}catch(e){}if(typeof ADEMB!="undefined"&&ADEMB[m[0]]){adUrl=URL.createObjectURL(adBlob(m[0]));return adUrl}
  const nb=await adDl(m[0],1);if(nb){adUrl=URL.createObjectURL(nb);return adUrl}return adRemote(m)}
-async function adPlay(label){const c=adS();adStop();const u=await adSrc();if(!u){qtoast("لم تختر ملف أذان من جهازك بعد؛ افتح إعدادات الأذان واختر ملفًا أو اختر مؤذنًا من القائمة.",7000);return false}
+async function adPlay(label){const c=adS();try{if(window.AdhanNative&&AdhanNative.nativePlaying&&AdhanNative.nativePlaying())return false;if(!/^\(تجربة\)/.test(label||"")&&window.AdhanNative&&AdhanNative.lastStart&&Date.now()-(+AdhanNative.lastStart()||0)<6*6e4)return false}catch(e){}adStop();const u=await adSrc();if(!u){qtoast("لم تختر ملف أذان من جهازك بعد؛ افتح إعدادات الأذان واختر ملفًا أو اختر مؤذنًا من القائمة.",7000);return false}
  adFb=0;ADA.src=u;ADA.volume=Math.max(0,Math.min(1,c.vol==null?1:c.vol));adPlaying=1;
  try{await ADA.play();adBtn(1);return true}catch(e){if(!adFb&&/^https?:/.test(u)&&(e&&e.name!="NotAllowedError"))return await adFallback();adPlaying=0;adBtn(0);ntFire("حان وقت صلاة "+(label||""),"افتح التطبيق لتشغيل الأذان؛ المتصفح يمنع تشغيل الصوت تلقائيًا قبل التفاعل مع التطبيق.","adhan","nt");return false}}
 /* ---- لوحات الأذان: صورة الحرم + نص الأذان بخط جميل يظهر مع صوت المؤذن ---- */
@@ -2597,7 +2598,9 @@ function adScrLate(n,t){return;const c=adS();if(!c.on||!adScrOn()||AS||document.
 window.adScrNative=function(i){try{const n=new Date(),t=times(n),tm=+t[i],d=n-tm;if(!(d>-5e3&&d<45e3))return;adScr(i,{start:d>=0?tm:Date.now(),nat:1,force:0})}catch(e){}};
 setTimeout(()=>{try{const m=/[#?&]adhan=(\d)/.exec(location.href);if(m)window.adScrNative(+m[1])}catch(e){}},1200);
 function adScrSync(){try{const B=window.AdhanScreen;if(!B||!B.set)return;const c=adS(),out=[],now=Date.now();
- if(c.on&&adScrOn()){for(let d=0;d<7;d++){const dt=new Date();dt.setDate(dt.getDate()+d);const t=times(dt);ADN.forEach((p,i)=>{if(!c.pr[i])return;const ms=+t[p[0]];if(ms>now-6e4)out.push([ms,p[0]])})}}
+ if(c.on){for(let d=0;d<7;d++){const dt=new Date();dt.setDate(dt.getDate()+d);const t=times(dt);ADN.forEach((p,i)=>{if(!c.pr[i])return;const ms=+t[p[0]];if(ms>now-6e4)out.push([ms,p[0]])})}}
+ const cf=JSON.stringify({m:c.m,vol:c.vol==null?1:c.vol,scr:adScrOn()?1:0,ok:adNativeOk()?1:0});
+ if(B.cfg&&cf!==window.__adCf){window.__adCf=cf;B.cfg(cf)}
  const sg=JSON.stringify(out);if(sg===window.__adSg)return;window.__adSg=sg;B.set(sg)}catch(e){}}
 setTimeout(adScrSync,2500);
 function adScrSet(){const on=adScrOn(),pn=adPnGet();
@@ -2607,7 +2610,7 @@ function adScrSet(){const on=adScrOn(),pn=adPnGet();
  <div class="set"><button class="gdl" onclick="adScr(2,{demo:1,dur:46,force:1})">👁 معاينة اللوحة</button></div>${(window.AdhanScreen&&AdhanScreen.fsi&&!AdhanScreen.fsi())?`<div class="mu" style="margin:6px 2px;line-height:1.8">لتظهر اللوحة والشاشة مقفلة اسمح بـ«الإشعارات بملء الشاشة» لهذا التطبيق.</div><div class="set"><button class="gdl" onclick="AdhanScreen.askFsi()">السماح بملء الشاشة</button></div>`:""}`:""}</div>`}
 
 function adTick(){const c=adS();if(!c.on)return;const n=new Date(),t=times(n),dk=n.toDateString();S.adl=S.adl||{};let ch=0;
- ADN.forEach((p,i)=>{if(!c.pr[i])return;const tm=t[p[0]],d=n-tm,k=dk+"|"+p[0];if(d>=0&&d<9e4&&S.adl[k]!=1){S.adl[k]=1;ch=1;Object.keys(S.adl).forEach(x=>{if(x.split("|")[0]!=dk)delete S.adl[x]});ntFire("حان الآن وقت صلاة "+p[1],"حيّ على الصلاة",k,"nt",true);if(!adNat())adPlay(p[1]);try{if(d<2e4)adScr(p[0],{start:+tm,nat:adNat()})}catch(e){}}});
+ ADN.forEach((p,i)=>{if(!c.pr[i])return;const tm=t[p[0]],d=n-tm,k=dk+"|"+p[0];if(d>=0&&d<9e4&&S.adl[k]!=1){if(adNat()){let ls=0;try{ls=+(window.AdhanNative&&AdhanNative.lastStart&&AdhanNative.lastStart())||0}catch(e){}if(ls&&Math.abs(ls-(+tm))<12e4){S.adl[k]=1;ch=1;try{if(d<2e4)adScr(p[0],{start:+tm,nat:1})}catch(e){}return}if(d<8000)return}S.adl[k]=1;ch=1;Object.keys(S.adl).forEach(x=>{if(x.split("|")[0]!=dk)delete S.adl[x]});ntFire("حان الآن وقت صلاة "+p[1],"حيّ على الصلاة",k,"nt",true);if(!adNat())adPlay(p[1]);try{if(d<2e4)adScr(p[0],{start:+tm,nat:adNat()})}catch(e){}}});
  try{adScrLate(n,t)}catch(e){}try{if(((window.__adc=(window.__adc||0)+1)%12)==1)adScrSync()}catch(e){}
  if(ch)save();try{adArm()}catch(e){}}
 let __adArmT=null;function adArm(){clearTimeout(__adArmT);try{const c=adS();if(!c.on)return;const n=Date.now();let best=0;for(let d=0;d<2;d++){const dt=new Date();dt.setDate(dt.getDate()+d);const t=times(dt);ADN.forEach((p,i)=>{if(!c.pr[i])return;const ms=+t[p[0]];if(ms>n+50&&(!best||ms<best))best=ms})}if(best&&best-n<864e5)__adArmT=setTimeout(adTick,Math.max(0,best-Date.now())+20)}catch(e){}}
